@@ -7,14 +7,14 @@ index.json      있는 달과 받은 날짜
 """
 import datetime as dt
 import json
+import os
 import pathlib
-import re
 import sys
 import time
-import urllib.parse
 import urllib.request
 
-SITE = "https://opendata.mnd.go.kr/openinf/sheetexec.jsp"
+SITE = "https://openapi.mnd.go.kr"
+KEY = os.environ.get("MND_KEY", "").strip()
 # 공개 데이터 번호: 자료 이름 끝부분
 SETS = {
     9547: "ATC", 9548: "1691", 9549: "2171", 9550: "3296", 9551: "3389",
@@ -26,64 +26,52 @@ SETS = {
 }
 MEALS = ("brst", "lunc", "dinr", "adspcfd")  # 아침 점심 저녁 증식
 OUT = pathlib.Path(__file__).resolve().parent
-PAIR = re.compile(r'(\w+):"((?:[^"\\]|\\.)*)"')
 
 
-def parse(text):
-    """{TOTAL:2, DATA:[{RN:"1",dates:"..."}]} 모양을 읽음"""
-    total = re.search(r"TOTAL:(\d+)", text)
-    if not total:
-        raise ValueError("모르는 응답")
-    rows, row = [], None
-    for key, value in PAIR.findall(text):
-        if key == "RN":
-            row = {}
-            rows.append(row)
-        elif row is not None:
-            row[key] = re.sub(r"\\(.)", r"\1", value).strip()
-    return int(total.group(1)), rows
-
-
-def ask(num, name, month, page):
-    body = urllib.parse.urlencode({
-        "ibpage": page, "onepagerow": 100, "infId": f"OA-{num}",
-        "dsId": f"TB_MNDT_DATEBYMLSVC_{name}", "strWhere": "",
-        "filterCol": "dates", "txtFilter": month,
-    }).encode()
-    last = None
+def ask(name, start):
+    """공식 OpenAPI로 1000줄씩 받기 (인증키는 GitHub의 Secrets에만 둠)"""
+    svc = f"DS_TB_MNDT_DATEBYMLSVC_{name}"
+    url = f"{SITE}/{KEY}/json/{svc}/{start}/{start + 999}/"
+    last = "?"
     for wait in (0, 5, 20):
         time.sleep(wait)
         try:
             req = urllib.request.Request(
-                f"{SITE}?ibpage={page}", body,
-                {"User-Agent": "milyday-meal (once a day)"})
+                url, headers={"User-Agent": "milyday-meal/1.0"})
             with urllib.request.urlopen(req, timeout=40) as res:
-                return parse(res.read().decode("utf-8", "replace"))
-        except Exception as e:  # 잠깐 끊긴 것이면 다시
-            last = e
-    raise last
+                got = json.loads(res.read().decode("utf-8", "replace"))
+            if svc not in got:  # 자료 없음, 키 오류 등
+                raise ValueError(got.get("RESULT", {}).get("CODE", "모르는 응답"))
+            return got[svc]["list_total_count"], got[svc]["row"]
+        except Exception as e:  # 주소에 인증키가 있어서 오류 내용은 짧게만 남김
+            last = str(e) if isinstance(e, ValueError) else type(e).__name__
+    raise RuntimeError(last.replace(KEY, "***")[:80])
 
 
-def month_of(num, name, month):
-    """{'2026-12-23': [[아침], [점심], [저녁], [증식], '열량']}"""
-    rows, page = [], 1
-    while True:
-        total, got = ask(num, name, month, page)
-        rows += got
-        if len(rows) >= total or not got or page >= 30:
+def rows_of(name):
+    rows, total = [], 1
+    while len(rows) < total and len(rows) < 30000:
+        total, got = ask(name, len(rows) + 1)
+        if not got:
             break
-        page += 1
+        rows += got
         time.sleep(0.3)
+    return rows
+
+
+def month_of(rows, month):
+    """{'2026-12-23': [[아침], [점심], [저녁], [증식], '열량']}"""
     days = {}
     for r in rows:
-        d = r.get("dates", "")[:10]
+        d = (r.get("dates") or "")[:10]
         if not d.startswith(month):
             continue
         day = days.setdefault(d, [[], [], [], [], ""])
         for i, m in enumerate(MEALS):
             # 같은 줄이 두 번 올라온 자료가 있어서 한 번만
-            if r.get(m) and r[m] not in day[i]:
-                day[i].append(r[m])
+            menu = (r.get(m) or "").strip()
+            if menu and menu not in day[i]:
+                day[i].append(menu)
         day[4] = r.get("sum_cal") or day[4]
     # 메뉴가 거의 없는 날(밥만 있는 등)은 뺌
     return {d: v for d, v in sorted(days.items())
@@ -103,29 +91,34 @@ def main():
     today = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=9)).date()
     nxt = (today.replace(day=1) + dt.timedelta(days=32)).strftime("%Y-%m")
     months = [today.strftime("%Y-%m"), nxt]
-    changed, failed = False, 0
+    if not KEY:
+        sys.exit("인증키(MND_KEY)가 없어요. 저장소 Settings > Secrets에 넣어 주세요")
+    raw, failed = {}, 0
+    for num, name in SETS.items():
+        try:
+            raw[num] = rows_of(name)
+        except Exception as e:
+            failed += 1
+            print(f"{num} 실패: {e}", flush=True)
+            if failed >= 5 and not raw:
+                sys.exit("하나도 못 받아서 멈춤 (전에 받은 파일은 그대로)")
+    changed = False
     all_months = {}
     for month in months:
         path = OUT / "m" / f"{month}.json"
         old = json.loads(path.read_text("utf-8")) if path.exists() else {}
         new = {}
-        for num, name in SETS.items():
-            try:
-                days = month_of(num, name, month)
-            except Exception as e:
-                failed += 1
-                print(f"{num} {month} 실패: {e}")
-                days = {}
+        for num in SETS:
+            days = month_of(raw.get(num, []), month)
             # 못 받았거나 갑자기 비었으면 전에 받은 것을 그대로
             days = days or old.get(str(num), {})
             if days:
                 new[str(num)] = days
-            time.sleep(0.3)
         print(f"{month}: {len(new)}곳")
         all_months[month] = new
         if new:
             changed |= save(path, new)
-    if failed > len(SETS):
+    if failed * 2 > len(SETS):
         sys.exit("절반 넘게 못 받아서 멈춤 (전에 받은 파일은 그대로)")
     ids = {i for m in all_months.values() for i in m}
     for i in sorted(ids):

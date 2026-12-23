@@ -7,8 +7,9 @@ jobs:
     timeout-minutes: 3
     steps:
       - run: |
-          for u in https://opendata.mnd.go.kr/ https://openapi.mnd.go.kr/sample/json/TB_MNDT_DATEBYMLSVC_1691/1/5/ http://openapi.mnd.go.kr/sample/json/TB_MNDT_DATEBYMLSVC_1691/1/5/; do
-            echo "== $u"
-            curl -sS -i -m 20 "$u" | head -c 700 || echo "실패"
-            echo
+          u=https://openapi.mnd.go.kr/sample/json/DS_TB_MNDT_DATEBYMLSVC_1691/1/5/
+          for i in 1 2 3; do
+            curl -sS -A "milyday-meal/1.0" -o out.json -m 25 -w "응답 %{http_code} %{time_total}초\n" "$u" || true
+            sleep 5
           done
+          head -c 300 out.json || true

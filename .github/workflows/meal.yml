@@ -1,0 +1,21 @@
+name: 식단 받기
+on:
+  schedule:
+    - cron: "23 20 * * *" # 날마다 한국 시간 새벽 5시 23분쯤
+  workflow_dispatch: # [Run workflow] 버튼으로 바로 받기
+permissions:
+  contents: write
+concurrency: meal
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 fetch.py
+      - name: 바뀐 것이 있으면 저장
+        run: |
+          git config user.name "meal-bot"
+          git config user.email "meal-bot@users.noreply.github.com"
+          git add -A m u index.json
+          git diff --cached --quiet || (git commit -m "식단 업데이트" && git push)

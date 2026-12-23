@@ -13,6 +13,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 fetch.py
+        env:
+          MND_KEY: ${{ secrets.MND_KEY }}
       - name: 바뀐 것이 있으면 저장
         run: |
           git config user.name "meal-bot"

@@ -5,15 +5,16 @@ u/9548.json     식단 한 곳의 이번 달·다음 달 (고른 다음 날마�
 index.json      있는 달과 받은 날짜
 출처: 국방부 공공데이터(opendata.mnd.go.kr), 공공누리 제3유형. 메뉴 글자는 바꾸지 않음
 """
+import collections
 import datetime as dt
+import http.client
 import json
 import os
 import pathlib
 import sys
 import time
-import urllib.request
 
-SITE = "https://openapi.mnd.go.kr"
+SITE = "openapi.mnd.go.kr"
 KEY = os.environ.get("MND_KEY", "").strip()
 # 공개 데이터 번호: 자료 이름 끝부분
 SETS = {
@@ -28,18 +29,42 @@ MEALS = ("brst", "lunc", "dinr", "adspcfd")  # 아침 점심 저녁 증식
 OUT = pathlib.Path(__file__).resolve().parent
 
 
+conn = None
+slow = collections.Counter()  # 다시 요청한 까닭
+
+
+def get(path):
+    """한 번 접속하면 그대로 이어서 받기 (새로 접속할 때 가끔 멈춤)"""
+    global conn
+    where = "연결"
+    try:
+        if conn is None:
+            conn = http.client.HTTPSConnection(SITE, timeout=4)
+            conn.connect()
+            conn.sock.settimeout(25)
+        where = "받기"
+        conn.request("GET", path, headers={"User-Agent": "milyday-meal/1.0"})
+        res = conn.getresponse()
+        body = res.read()
+        if res.status != 200:
+            raise ValueError(f"HTTP {res.status}")
+        return json.loads(body.decode("utf-8", "replace"))
+    except Exception as e:
+        slow[f"{where} {type(e).__name__}"] += 1
+        if conn:
+            conn.close()
+        conn = None
+        raise
+
+
 def ask(name, start, end):
     """공식 OpenAPI로 받기, 한 번에 1000줄까지 (인증키는 GitHub의 Secrets에만 둠)"""
     svc = f"DS_TB_MNDT_DATEBYMLSVC_{name}"
-    url = f"{SITE}/{KEY}/json/{svc}/{start}/{end}/"
     last = "?"
-    for wait in (0, 1, 2, 5, 10, 20):  # 가끔 응답이 멈춰서 짧게 끊고 다시
+    for wait in (0, 1, 1, 2, 2, 5, 10, 20):
         time.sleep(wait)
         try:
-            req = urllib.request.Request(
-                url, headers={"User-Agent": "milyday-meal/1.0"})
-            with urllib.request.urlopen(req, timeout=12) as res:
-                got = json.loads(res.read().decode("utf-8", "replace"))
+            got = get(f"/{KEY}/json/{svc}/{start}/{end}/")
             if svc not in got:  # 자료 없음, 키 오류 등
                 raise ValueError(got.get("RESULT", {}).get("CODE", "모르는 응답"))
             return got[svc]["list_total_count"], got[svc]["row"]
@@ -101,7 +126,8 @@ def main():
             raw[num] = rows_of(name)
             n = sum((r.get("dates") or "")[:7] in months for r in raw[num])
             print(f"{num} {len(raw[num])}줄 중 {n}줄 {time.time() - t:.0f}초",
-                  flush=True)
+                  dict(slow) or "", flush=True)
+            slow.clear()
         except Exception as e:
             failed += 1
             print(f"{num} 실패: {e}", flush=True)

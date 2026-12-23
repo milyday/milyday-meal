@@ -1,0 +1,12 @@
+name: 접속 확인
+on: workflow_dispatch
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: |
+          for u in https://opendata.mnd.go.kr/ http://opendata.mnd.go.kr/ https://www.mnd.go.kr/ https://www.data.go.kr/; do
+            curl -sS -o /dev/null -m 20 -w "$u 응답 %{http_code} %{time_total}초\n" "$u" || echo "$u 실패"
+          done

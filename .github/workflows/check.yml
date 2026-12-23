@@ -7,6 +7,8 @@ jobs:
     timeout-minutes: 3
     steps:
       - run: |
-          for u in https://opendata.mnd.go.kr/ http://opendata.mnd.go.kr/ https://www.mnd.go.kr/ https://www.data.go.kr/; do
-            curl -sS -o /dev/null -m 20 -w "$u 응답 %{http_code} %{time_total}초\n" "$u" || echo "$u 실패"
+          for u in https://opendata.mnd.go.kr/ https://openapi.mnd.go.kr/sample/json/TB_MNDT_DATEBYMLSVC_1691/1/5/ http://openapi.mnd.go.kr/sample/json/TB_MNDT_DATEBYMLSVC_1691/1/5/; do
+            echo "== $u"
+            curl -sS -i -m 20 "$u" | head -c 700 || echo "실패"
+            echo
           done

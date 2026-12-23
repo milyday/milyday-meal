@@ -33,12 +33,12 @@ def ask(name, start, end):
     svc = f"DS_TB_MNDT_DATEBYMLSVC_{name}"
     url = f"{SITE}/{KEY}/json/{svc}/{start}/{end}/"
     last = "?"
-    for wait in (0, 5, 20):
+    for wait in (0, 1, 2, 5, 10, 20):  # 가끔 응답이 멈춰서 짧게 끊고 다시
         time.sleep(wait)
         try:
             req = urllib.request.Request(
                 url, headers={"User-Agent": "milyday-meal/1.0"})
-            with urllib.request.urlopen(req, timeout=40) as res:
+            with urllib.request.urlopen(req, timeout=12) as res:
                 got = json.loads(res.read().decode("utf-8", "replace"))
             if svc not in got:  # 자료 없음, 키 오류 등
                 raise ValueError(got.get("RESULT", {}).get("CODE", "모르는 응답"))
@@ -48,17 +48,14 @@ def ask(name, start, end):
     raise RuntimeError(last.replace(KEY, "***")[:80])
 
 
-def rows_of(name, month):
-    """몇 년 치가 날짜순으로 쌓여 있어서, 맨 뒤부터 이번 달 앞까지만 받기"""
-    end, _ = ask(name, 1, 1)
-    rows = []
-    while end > 0:
-        start = max(1, end - 499)
-        _, got = ask(name, start, end)
-        rows = got + rows
-        if got and all((r.get("dates") or "")[:7] < month for r in got):
+def rows_of(name):
+    """날짜순이 아닌 자료도 있어서 끝까지 다 받기"""
+    rows, total = [], 1
+    while len(rows) < total and len(rows) < 30000:
+        total, got = ask(name, len(rows) + 1, len(rows) + 1000)
+        if not got:
             break
-        end = start - 1
+        rows += got
         time.sleep(0.3)
     return rows
 
@@ -101,8 +98,10 @@ def main():
     for num, name in SETS.items():
         try:
             t = time.time()
-            raw[num] = rows_of(name, months[0])
-            print(f"{num} {len(raw[num])}줄 {time.time() - t:.0f}초", flush=True)
+            raw[num] = rows_of(name)
+            n = sum((r.get("dates") or "")[:7] in months for r in raw[num])
+            print(f"{num} {len(raw[num])}줄 중 {n}줄 {time.time() - t:.0f}초",
+                  flush=True)
         except Exception as e:
             failed += 1
             print(f"{num} 실패: {e}", flush=True)

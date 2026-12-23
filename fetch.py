@@ -28,10 +28,10 @@ MEALS = ("brst", "lunc", "dinr", "adspcfd")  # 아침 점심 저녁 증식
 OUT = pathlib.Path(__file__).resolve().parent
 
 
-def ask(name, start):
-    """공식 OpenAPI로 1000줄씩 받기 (인증키는 GitHub의 Secrets에만 둠)"""
+def ask(name, start, end):
+    """공식 OpenAPI로 받기, 한 번에 1000줄까지 (인증키는 GitHub의 Secrets에만 둠)"""
     svc = f"DS_TB_MNDT_DATEBYMLSVC_{name}"
-    url = f"{SITE}/{KEY}/json/{svc}/{start}/{start + 999}/"
+    url = f"{SITE}/{KEY}/json/{svc}/{start}/{end}/"
     last = "?"
     for wait in (0, 5, 20):
         time.sleep(wait)
@@ -48,13 +48,17 @@ def ask(name, start):
     raise RuntimeError(last.replace(KEY, "***")[:80])
 
 
-def rows_of(name):
-    rows, total = [], 1
-    while len(rows) < total and len(rows) < 30000:
-        total, got = ask(name, len(rows) + 1)
-        if not got:
+def rows_of(name, month):
+    """몇 년 치가 날짜순으로 쌓여 있어서, 맨 뒤부터 이번 달 앞까지만 받기"""
+    end, _ = ask(name, 1, 1)
+    rows = []
+    while end > 0:
+        start = max(1, end - 499)
+        _, got = ask(name, start, end)
+        rows = got + rows
+        if got and all((r.get("dates") or "")[:7] < month for r in got):
             break
-        rows += got
+        end = start - 1
         time.sleep(0.3)
     return rows
 
@@ -96,7 +100,9 @@ def main():
     raw, failed = {}, 0
     for num, name in SETS.items():
         try:
-            raw[num] = rows_of(name)
+            t = time.time()
+            raw[num] = rows_of(name, months[0])
+            print(f"{num} {len(raw[num])}줄 {time.time() - t:.0f}초", flush=True)
         except Exception as e:
             failed += 1
             print(f"{num} 실패: {e}", flush=True)

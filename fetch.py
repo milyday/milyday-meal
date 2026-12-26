@@ -11,6 +11,7 @@ import http.client
 import json
 import os
 import pathlib
+import re
 import sys
 import time
 
@@ -85,20 +86,36 @@ def rows_of(name):
     return rows
 
 
+def kcal(text):
+    """'107.87kcal' → 107.87. 비어 있거나 숫자가 없으면 None"""
+    m = re.search(r"\d+(?:\.\d+)?", str(text or "").replace(",", ""))
+    return float(m.group()) if m else None
+
+
 def month_of(rows, month):
-    """{'2026-12-23': [[아침], [점심], [저녁], [증식], '열량']}"""
+    """{'2026-12-23': [[아침], [점심], [저녁], [증식], '하루 열량', [끼니별 열량]]}
+
+    끼니별 열량은 메뉴 열량을 더한 값. 열량이 안 적힌 메뉴가 있으면 0 (앱에서 안 보여 줌)
+    """
     days = {}
     for r in rows:
         d = (r.get("dates") or "")[:10]
         if not d.startswith(month):
             continue
-        day = days.setdefault(d, [[], [], [], [], ""])
+        day = days.setdefault(d, [[], [], [], [], "", [0, 0, 0, 0]])
         for i, m in enumerate(MEALS):
             # 같은 줄이 두 번 올라온 자료가 있어서 한 번만
             menu = (r.get(m) or "").strip()
             if menu and menu not in day[i]:
                 day[i].append(menu)
+                cal = kcal(r.get(m + "_cal"))
+                if cal is None or day[5][i] is None:
+                    day[5][i] = None  # 모르는 메뉴가 하나라도 있으면
+                else:
+                    day[5][i] += cal
         day[4] = r.get("sum_cal") or day[4]
+    for day in days.values():
+        day[5] = [round(x or 0) for x in day[5]]
     # 메뉴가 거의 없는 날(밥만 있는 등)은 뺌
     return {d: v for d, v in sorted(days.items())
             if sum(len(x) for x in v[:4]) >= 4}
